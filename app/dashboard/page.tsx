@@ -9,6 +9,7 @@ import { calculateRiskProfile } from '@/lib/riskCalculator';
 import { formatDateShort, daysUntil } from '@/lib/dateUtils';
 import { ApprovedEvent, StudentRiskProfile } from '@/types';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
+import ChatWidget from '@/chatbot-prototype/components/ChatWidget';
 
 function generateAITip(events: ApprovedEvent[], riskProfile: StudentRiskProfile | null): { title: string; body: string; color: string } {
   const urgent = events.filter(e => daysUntil(e.date) >= 0 && daysUntil(e.date) <= 3);
@@ -444,6 +445,7 @@ export default function DashboardPage() {
         </Link>
       </div>
       </div>
+      <ChatWidget documentState={{ transcript: null, financialAid: null }} />
     </ProtectedRoute>
   );
 }

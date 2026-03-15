@@ -12,17 +12,12 @@ import {
   DocumentState,
   hasAnyDocument,
   getStudentName,
-  IntentResult,
-  ChatMode,
-  EvidenceResult,
 } from "../types/chatbot";
 import {
-  processQuestionDetailed,
   createUserMessage,
   createSystemMessage,
   getGreetingMessage,
   getQuickPrompts,
-  ProcessedQuestionResult,
 } from "../lib/chatbot";
 import ChatHeader from "./ChatHeader";
 import ChatWindow from "./ChatWindow";
@@ -39,21 +34,41 @@ export interface ChatWidgetHandle {
 
 export interface DebugEventPayload {
   question: string;
-  intentResult: IntentResult;
-  pdfEvidence: EvidenceResult[];
-  algomaEvidence: EvidenceResult[];
-  mode: ChatMode;
+  mode: string;
   timestamp: Date;
 }
 
 const ChatWidget = React.forwardRef<ChatWidgetHandle, Props>(function ChatWidget(
-  { documentState, onDebugUpdate },
+  { documentState, onDebugUpdate: _onDebugUpdate },
   ref
 ) {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([getGreetingMessage()]);
   const [isLoading, setIsLoading] = useState(false);
   const prevDocsRef = useRef<DocumentState>({ transcript: null, financialAid: null });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [accountContext, setAccountContext] = useState<Record<string, any> | null>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const accountContextRef = useRef<Record<string, any> | null>(null);
+
+  // Fetch account context once on mount (isolated per userId)
+  useEffect(() => {
+    const userId = typeof window !== 'undefined' ? localStorage.getItem('userId') : null;
+    if (!userId) return;
+    fetch('/api/chat/context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    })
+      .then(r => r.json())
+      .then(data => {
+        if (data && !data.error) {
+          setAccountContext(data);
+          accountContextRef.current = data;
+        }
+      })
+      .catch(() => null);
+  }, []);
 
   // Inject system messages when documents change
   useEffect(() => {
@@ -89,40 +104,51 @@ const ChatWidget = React.forwardRef<ChatWidgetHandle, Props>(function ChatWidget
     prevDocsRef.current = documentState;
   }, [documentState]);
 
-  function handleProcessed(resultText: string, result: ProcessedQuestionResult) {
-    onDebugUpdate?.({
-      question: resultText,
-      intentResult: result.intentResult,
-      pdfEvidence: result.pdfEvidence,
-      algomaEvidence: result.algomaEvidence,
-      mode: result.mode,
-      timestamp: new Date(),
-    });
-  }
-
-  function sendMessage(text: string) {
-    console.log("[ChatWidget:sendMessage]", text.substring(0, 50));
+  async function sendMessage(text: string) {
     if (!text.trim()) return;
     const userMsg = createUserMessage(text);
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
-    setTimeout(() => {
-      try {
-        console.log("[ChatWidget:processing] Starting processQuestionDetailed");
-        const result = processQuestionDetailed(text, documentState);
-        console.log("[ChatWidget:processing] Got result, intent:", result.intentResult.intent);
-        setMessages((prev) => [...prev, result.reply]);
-        setIsLoading(false);
-        handleProcessed(text, result);
-      } catch (error) {
-        console.error("Error processing question:", error);
-        const errorMsg = createSystemMessage(
-          `⚠ Error processing your question: ${error instanceof Error ? error.message : String(error)}`
-        );
-        setMessages((prev) => [...prev, errorMsg]);
-        setIsLoading(false);
+
+    // Build conversation history for context (exclude system messages)
+    const history = messages
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: text,
+          history,
+          accountContext: accountContextRef.current ?? accountContext ?? undefined,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: "Unknown error" }));
+        throw new Error(err.error || `HTTP ${res.status}`);
       }
-    }, 600);
+
+      const { content, mode } = await res.json();
+      let msgId = 1;
+      const reply: ChatMessage = {
+        id: `msg-${Date.now()}-${msgId++}`,
+        role: "assistant",
+        content,
+        timestamp: new Date(),
+        mode: mode as "general" | "personalized",
+      };
+      setMessages((prev) => [...prev, reply]);
+    } catch (error) {
+      const errorMsg = createSystemMessage(
+        `⚠ ${error instanceof Error ? error.message : "Could not reach the AI. Please try again."}`
+      );
+      setMessages((prev) => [...prev, errorMsg]);
+    } finally {
+      setIsLoading(false);
+    }
   }
 
   useImperativeHandle(ref, () => ({
