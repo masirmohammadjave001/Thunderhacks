@@ -32,3 +32,6 @@ Thumbs.db
 # Testing
 coverage/
 .nyc_output/
+
+# Google OAuth secrets
+client_secret*.json
